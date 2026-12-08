@@ -5,6 +5,7 @@ on:
     workflows: ["刷步数"]
     types:
       - completed
+  workflow_dispatch:
 
 permissions:
   issues: write
@@ -15,14 +16,16 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 3
     if: >-
+      github.event_name == 'workflow_run' &&
       github.event.workflow_run.conclusion != 'success' &&
       github.event.workflow_run.conclusion != 'skipped' &&
       github.event.workflow_run.conclusion != 'cancelled' &&
       github.event.workflow_run.head_branch == github.event.repository.default_branch
     steps:
-      - name: 创建或更新失败告警 Issue
+      - name: 创建或更新失败告警 Issue 并推送 Bark
         env:
           GH_TOKEN: ${{ github.token }}
+          BARK_URL: ${{ secrets.BARK_URL }}
           REPO: ${{ github.repository }}
           OWNER: ${{ github.repository_owner }}
           DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
@@ -53,13 +56,7 @@ jobs:
             [.[] | select(.title | startswith("[刷步数监控告警]"))] | first // empty
           ')
 
-          if [ -z "$EXISTING" ]; then
-            BODY=$(printf '@%s\n\n「刷步数」定时任务执行失败，请及时检查并修复代码或环境配置：\n\n- **失败日期**：%s（记录时间：%s）\n- **失败状态**：`%s`（触发方式：`%s`）\n- **最近连续失败次数**：%s\n- **失败运行日志**：%s\n\n> 修复并确认恢复后可关闭本 Issue；未关闭期间若跨天持续失败，每天最多追加一条提醒评论。\n\n%s\n' \
-              "$OWNER" "$TODAY" "$NOW" "$CONCLUSION" "$TRIGGER_EVENT" "$CONSECUTIVE_FAILS" "$RUN_URL" "$MARKER")
-            gh issue create -R "$REPO" \
-              --title "[刷步数监控告警] ${TODAY} 刷步数执行失败" \
-              --body "$BODY"
-          else
+          if [ -n "$EXISTING" ]; then
             ISSUE_NUM=$(printf '%s' "$EXISTING" | jq -r '.number')
             ALREADY_NOTIFIED=$(printf '%s' "$EXISTING" | jq -r --arg marker "$MARKER" '
               ((.body // "") | contains($marker)) or
@@ -74,4 +71,88 @@ jobs:
             COMMENT=$(printf '@%s 刷步数任务在 **%s** 仍处于失败状态：\n\n- **记录时间**：%s\n- **失败状态**：`%s`（触发方式：`%s`）\n- **最近连续失败次数**：%s\n- **最新失败日志**：%s\n\n%s\n' \
               "$OWNER" "$TODAY" "$NOW" "$CONCLUSION" "$TRIGGER_EVENT" "$CONSECUTIVE_FAILS" "$RUN_URL" "$MARKER")
             gh issue comment "$ISSUE_NUM" -R "$REPO" --body "$COMMENT"
+          else
+            BODY=$(printf '@%s\n\n「刷步数」定时任务执行失败，请及时检查并修复代码或环境配置：\n\n- **失败日期**：%s（记录时间：%s）\n- **失败状态**：`%s`（触发方式：`%s`）\n- **最近连续失败次数**：%s\n- **失败运行日志**：%s\n\n> 修复并确认恢复后可关闭本 Issue；未关闭期间若跨天持续失败，每天最多追加一条提醒评论。\n\n%s\n' \
+              "$OWNER" "$TODAY" "$NOW" "$CONCLUSION" "$TRIGGER_EVENT" "$CONSECUTIVE_FAILS" "$RUN_URL" "$MARKER")
+            gh issue create -R "$REPO" \
+              --title "[刷步数监控告警] ${TODAY} 刷步数执行失败" \
+              --body "$BODY"
           fi
+
+          if [ -n "${BARK_URL:-}" ]; then
+            CLEAN_BARK=$(printf '%s' "$BARK_URL" | tr -d '[:space:]')
+            if [[ "$CLEAN_BARK" == http://* || "$CLEAN_BARK" == https://* ]]; then
+              BARK_ENDPOINT=$(printf '%s' "$CLEAN_BARK" | sed -E 's#^(https?://[^/]+/[^/?#]+).*#\1#')
+            else
+              CLEAN_BARK="${CLEAN_BARK#/}"
+              CLEAN_BARK="${CLEAN_BARK%%/*}"
+              BARK_ENDPOINT="https://api.day.app/${CLEAN_BARK}"
+            fi
+
+            BARK_PAYLOAD=$(jq -n \
+              --arg title "刷步数执行失败" \
+              --arg body "日期：${TODAY}｜状态：${CONCLUSION}｜已连续失败 ${CONSECUTIVE_FAILS} 次。点击查看日志。" \
+              --arg group "mimotion-run" \
+              --arg level "timeSensitive" \
+              --arg url "$RUN_URL" \
+              '{title: $title, body: $body, group: $group, level: $level, url: $url}')
+
+            BARK_RESP=$(curl -fsS --max-time 15 -X POST "$BARK_ENDPOINT" \
+              -H 'Content-Type: application/json; charset=utf-8' \
+              -d "$BARK_PAYLOAD")
+            BARK_CODE=$(printf '%s' "$BARK_RESP" | jq -r '.code // empty')
+            if [ "$BARK_CODE" != "200" ]; then
+              echo "Bark 推送返回异常: $BARK_RESP" >&2
+              exit 1
+            fi
+            echo "Bark 推送成功"
+          else
+            echo "未配置 BARK_URL Secret，跳过 Bark 推送。"
+          fi
+
+  test-bark:
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    if: github.event_name == 'workflow_dispatch'
+    steps:
+      - name: 发送 Bark 测试推送
+        env:
+          BARK_URL: ${{ secrets.BARK_URL }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+
+          if [ -z "${BARK_URL:-}" ]; then
+            echo "未配置 BARK_URL Secret：请在仓库 Settings -> Secrets and variables -> Actions 中新增 BARK_URL 后再测试。" >&2
+            exit 1
+          fi
+
+          CLEAN_BARK=$(printf '%s' "$BARK_URL" | tr -d '[:space:]')
+          if [[ "$CLEAN_BARK" == http://* || "$CLEAN_BARK" == https://* ]]; then
+            BARK_ENDPOINT=$(printf '%s' "$CLEAN_BARK" | sed -E 's#^(https?://[^/]+/[^/?#]+).*#\1#')
+          else
+            CLEAN_BARK="${CLEAN_BARK#/}"
+            CLEAN_BARK="${CLEAN_BARK%%/*}"
+            BARK_ENDPOINT="https://api.day.app/${CLEAN_BARK}"
+          fi
+
+          NOW=$(TZ=Asia/Shanghai date '+%Y-%m-%d %H:%M:%S CST')
+          ACTIONS_URL="https://github.com/${REPO}/actions"
+
+          BARK_PAYLOAD=$(jq -n \
+            --arg title "刷步数告警测试" \
+            --arg body "Bark 推送配置成功（${NOW}）。后续仅在刷步数失败时才会提醒。" \
+            --arg group "mimotion-run" \
+            --arg level "active" \
+            --arg url "$ACTIONS_URL" \
+            '{title: $title, body: $body, group: $group, level: $level, url: $url}')
+
+          BARK_RESP=$(curl -fsS --max-time 15 -X POST "$BARK_ENDPOINT" \
+            -H 'Content-Type: application/json; charset=utf-8' \
+            -d "$BARK_PAYLOAD")
+          BARK_CODE=$(printf '%s' "$BARK_RESP" | jq -r '.code // empty')
+          if [ "$BARK_CODE" != "200" ]; then
+            echo "Bark 测试推送返回异常: $BARK_RESP" >&2
+            exit 1
+          fi
+          echo "Bark 测试推送成功"
