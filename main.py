@@ -7,6 +7,7 @@ class MiMotion():
 
     def __init__(self, check_item):
         self.check_item = check_item
+        self.success = False
         self.headers = {
             "Content-Type": "application/x-www-form-urlencoded; charset=UTF-8",
             "User-Agent": "MiFit/6.12.0 (MCE16; Android 16; Density/1.5)",
@@ -284,6 +285,7 @@ class MiMotion():
     
             res_json = resp.json()
             if res_json.get('message') == 'success':
+                self.success = True
                 msg = (f"帐号信息: {user[:4]}****{user[-4:]}\n"
                        f"修改信息: success\n"
                        f"修改步数: {step}\n")
@@ -319,42 +321,54 @@ if __name__ == "__main__":
         else:
             qweather = "False"
         msg = ""
-        for i in range(len(datas.get("MIMOTION", []))):
+        has_failure = False
+        items = datas.get("MIMOTION", [])
+        if not items:
+            print("未配置 MIMOTION 账号")
+            has_failure = True
+        for i in range(len(items)):
             #print(i)
-            _check_item = datas.get("MIMOTION", [])[i]
+            _check_item = items[i]
             #print(_check_item)
-            msg += MiMotion(check_item=_check_item).main()
+            runner = MiMotion(check_item=_check_item)
+            msg += runner.main()
+            if not runner.success:
+                has_failure = True
             time.sleep(10)
         #print(msg)
-        # 酷推skey和server酱sckey和企业微信设置，只用填一个其它留空即可
-        if datas.get("SKEY"):
-            skey = datas.get("SKEY")
-            MiMotion(check_item=_check_item).push('【小米运动步数修改】', msg)
-        # 推送server酱
-        if datas.get("SCKEY"):
-            sckey = datas.get("SCKEY")
-            MiMotion(check_item=_check_item).push_wx(msg)
-        # 推送telegram
-        if datas.get("TG_BOT_TOKEN") or datas.get("TG_USER_ID") :
-            tg_bot_token = datas.get("TG_BOT_TOKEN")
-            tg_user_id = datas.get("TG_USER_ID")
-            MiMotion(check_item=_check_item).push_telegram(msg)
+        if items:
+            # 酷推skey和server酱sckey和企业微信设置，只用填一个其它留空即可
+            if datas.get("SKEY"):
+                skey = datas.get("SKEY")
+                MiMotion(check_item=_check_item).push('【小米运动步数修改】', msg)
+            # 推送server酱
+            if datas.get("SCKEY"):
+                sckey = datas.get("SCKEY")
+                MiMotion(check_item=_check_item).push_wx(msg)
+            # 推送telegram
+            if datas.get("TG_BOT_TOKEN") or datas.get("TG_USER_ID") :
+                tg_bot_token = datas.get("TG_BOT_TOKEN")
+                tg_user_id = datas.get("TG_USER_ID")
+                MiMotion(check_item=_check_item).push_telegram(msg)
 
-        # 企业微信推送
-        # 是否开启企业微信推送false关闭true开启，默认关闭，开启后请填写设置并将上面两个都留空
-        if datas.get("POSITION"):
-            base_url = 'https://qyapi.weixin.qq.com/cgi-bin/gettoken?'
-            req_url = 'https://qyapi.weixin.qq.com/cgi-bin/message/send?access_token='
-            corpid = datas.get("CORPID")  # 企业ID， 登陆企业微信，在我的企业-->企业信息里查看
-            corpsecret = datas.get("CORPSECRET")  # 自建应用，每个自建应用里都有单独的secret
-            agentid = datas.get("AGENTID")  # 填写你的应用ID，不加引号，是个整型常数,就是AgentId
-            touser = datas.get("TOUSER")  # 指定接收消息的成员，成员ID列表（多个接收者用‘|’分隔，最多支持1000个）。特殊情况：指定为”@all”，则向该企业应用的全部成员发送
-            toparty = datas.get("TOPARTY")  # 指定接收消息的部门，部门ID列表，多个接收者用‘|’分隔，最多支持100个。当touser为”@all”时忽略本参数
-            totag = datas.get("TOTAG")  # 指定接收消息的标签，标签ID列表，多个接收者用‘|’分隔，最多支持100个。当touser为”@all”时忽略本参数
-            MiMotion(check_item=_check_item).run(msg)
+            # 企业微信推送
+            # 是否开启企业微信推送false关闭true开启，默认关闭，开启后请填写设置并将上面两个都留空
+            if datas.get("POSITION"):
+                base_url = 'https://qyapi.weixin.qq.com/cgi-bin/gettoken?'
+                req_url = 'https://qyapi.weixin.qq.com/cgi-bin/message/send?access_token='
+                corpid = datas.get("CORPID")  # 企业ID， 登陆企业微信，在我的企业-->企业信息里查看
+                corpsecret = datas.get("CORPSECRET")  # 自建应用，每个自建应用里都有单独的secret
+                agentid = datas.get("AGENTID")  # 填写你的应用ID，不加引号，是个整型常数,就是AgentId
+                touser = datas.get("TOUSER")  # 指定接收消息的成员，成员ID列表（多个接收者用‘|’分隔，最多支持1000个）。特殊情况：指定为”@all”，则向该企业应用的全部成员发送
+                toparty = datas.get("TOPARTY")  # 指定接收消息的部门，部门ID列表，多个接收者用‘|’分隔，最多支持1000个。当touser为”@all”时忽略本参数
+                totag = datas.get("TOTAG")  # 指定接收消息的标签，标签ID列表，多个接收者用‘|’分隔，最多支持1000个。当touser为”@all”时忽略本参数
+                MiMotion(check_item=_check_item).run(msg)
         #推送CONFIG配置
         #MiMotion(check_item=_check_item).run(os.environ["CONFIG"])
+        if has_failure:
+            sys.exit(1)
     except Exception as e:
         # 获取报错位置的详细信息
         error_traceback = traceback.format_exc()
         print(error_traceback)
+        sys.exit(1)
