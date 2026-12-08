@@ -1,0 +1,77 @@
+name: 刷步数失败告警
+
+on:
+  workflow_run:
+    workflows: ["刷步数"]
+    types:
+      - completed
+
+permissions:
+  issues: write
+  actions: read
+
+jobs:
+  notify-on-failure:
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    if: >-
+      github.event.workflow_run.conclusion != 'success' &&
+      github.event.workflow_run.conclusion != 'skipped' &&
+      github.event.workflow_run.conclusion != 'cancelled' &&
+      github.event.workflow_run.head_branch == github.event.repository.default_branch
+    steps:
+      - name: 创建或更新失败告警 Issue
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          OWNER: ${{ github.repository_owner }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+          RUN_URL: ${{ github.event.workflow_run.html_url }}
+          CONCLUSION: ${{ github.event.workflow_run.conclusion }}
+          TRIGGER_EVENT: ${{ github.event.workflow_run.event }}
+        run: |
+          set -euo pipefail
+
+          TODAY=$(TZ=Asia/Shanghai date +%Y-%m-%d)
+          NOW=$(TZ=Asia/Shanghai date '+%Y-%m-%d %H:%M:%S CST')
+          MARKER="<!-- alert-date:${TODAY} -->"
+
+          CONSECUTIVE_FAILS=$(gh run list -R "$REPO" --workflow run.yml --branch "$DEFAULT_BRANCH" --limit 50 --json status,conclusion --jq '
+            [.[] | select(.status == "completed")] |
+            reduce .[] as $r ({count: 0, stop: false};
+              if .stop then .
+              elif $r.conclusion == "success" then .stop = true
+              else .count += 1
+              end
+            ) | .count
+          ')
+          if [ -z "$CONSECUTIVE_FAILS" ] || [ "$CONSECUTIVE_FAILS" -lt 1 ]; then
+            CONSECUTIVE_FAILS=1
+          fi
+
+          EXISTING=$(gh issue list -R "$REPO" --state open --limit 50 --json number,title,body,comments --jq '
+            [.[] | select(.title | startswith("[刷步数监控告警]"))] | first // empty
+          ')
+
+          if [ -z "$EXISTING" ]; then
+            BODY=$(printf '@%s\n\n「刷步数」定时任务执行失败，请及时检查并修复代码或环境配置：\n\n- **失败日期**：%s（记录时间：%s）\n- **失败状态**：`%s`（触发方式：`%s`）\n- **最近连续失败次数**：%s\n- **失败运行日志**：%s\n\n> 修复并确认恢复后可关闭本 Issue；未关闭期间若跨天持续失败，每天最多追加一条提醒评论。\n\n%s\n' \
+              "$OWNER" "$TODAY" "$NOW" "$CONCLUSION" "$TRIGGER_EVENT" "$CONSECUTIVE_FAILS" "$RUN_URL" "$MARKER")
+            gh issue create -R "$REPO" \
+              --title "[刷步数监控告警] ${TODAY} 刷步数执行失败" \
+              --body "$BODY"
+          else
+            ISSUE_NUM=$(printf '%s' "$EXISTING" | jq -r '.number')
+            ALREADY_NOTIFIED=$(printf '%s' "$EXISTING" | jq -r --arg marker "$MARKER" '
+              ((.body // "") | contains($marker)) or
+              ([.comments[]?.body // ""] | any(contains($marker)))
+            ')
+
+            if [ "$ALREADY_NOTIFIED" = "true" ]; then
+              echo "今日 (${TODAY}) 已在 Issue #${ISSUE_NUM} 发送过告警，跳过重复通知。"
+              exit 0
+            fi
+
+            COMMENT=$(printf '@%s 刷步数任务在 **%s** 仍处于失败状态：\n\n- **记录时间**：%s\n- **失败状态**：`%s`（触发方式：`%s`）\n- **最近连续失败次数**：%s\n- **最新失败日志**：%s\n\n%s\n' \
+              "$OWNER" "$TODAY" "$NOW" "$CONCLUSION" "$TRIGGER_EVENT" "$CONSECUTIVE_FAILS" "$RUN_URL" "$MARKER")
+            gh issue comment "$ISSUE_NUM" -R "$REPO" --body "$COMMENT"
+          fi
