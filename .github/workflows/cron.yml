@@ -10,14 +10,23 @@ jobs:
     timeout-minutes: 3
     if: github.event.workflow_run.conclusion == 'success'
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           token: ${{ secrets.PAT }} #此处PAT需要申请，教程详见：https://www.jianshu.com/p/bb82b3ad1d11,需要repo和workflow权限
       - name: random cron
         run: |
-          sed -i -E "s/(- cron: ')[0-9]+( [^[:space:]]+ \* \* \*')/\1$(($RANDOM % 10))\2/g" .github/workflows/run.yml
+          CURRENT_MIN=$(sed -nE "s/^[[:space:]]*- cron: '([0-9]+) [^[:space:]]+ \* \* \*'/\1/p" .github/workflows/run.yml | head -n 1)
+          NEW_MIN=$((10 + RANDOM % 46))
+          if [ "$NEW_MIN" = "$CURRENT_MIN" ]; then
+            NEW_MIN=$((10 + (NEW_MIN - 10 + 1) % 46))
+          fi
+          sed -i -E "s/(- cron: ')[0-9]+( [^[:space:]]+ \* \* \*')/\1${NEW_MIN}\2/g" .github/workflows/run.yml
+          if git diff --quiet .github/workflows/run.yml; then
+            echo "cron 未变化，跳过提交"
+            exit 0
+          fi
           git config user.name github-actions
           git config user.email github-actions@github.com
-          git add .
+          git add .github/workflows/run.yml
           git commit -m "random cron."
           git push origin master
