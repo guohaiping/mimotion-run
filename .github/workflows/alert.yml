@@ -12,7 +12,7 @@ on:
 
 permissions:
   issues: write
-  actions: read
+  actions: write
 
 jobs:
   notify-on-failure:
@@ -303,12 +303,159 @@ jobs:
 
   check-missed-run:
     runs-on: ubuntu-latest
-    timeout-minutes: 3
+    timeout-minutes: 5
     if: github.event_name == 'schedule'
     steps:
-      - name: 巡检刷步数是否漏跑并发送告警（Issue + Bark）
+      - name: 巡检 PAT 与仓库活跃状态（防止 60 天不活跃停用定时任务）
         env:
           GH_TOKEN: ${{ github.token }}
+          BARK_URL: ${{ secrets.BARK_URL }}
+          REPO: ${{ github.repository }}
+          OWNER: ${{ github.repository_owner }}
+          DEFAULT_BRANCH: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+
+          NOW_EPOCH=$(date -u +%s)
+          TODAY=$(TZ=Asia/Shanghai date +%Y-%m-%d)
+          NOW=$(TZ=Asia/Shanghai date '+%Y-%m-%d %H:%M:%S CST')
+          DATE_MARKER="alert-date:${TODAY}"
+          MARKER="<!-- alert-date:${TODAY} alert-ts:${NOW_EPOCH} -->"
+          CRON_URL="https://github.com/${REPO}/actions/workflows/cron.yml"
+
+          CRON_RUNS=$(gh run list -R "$REPO" --workflow cron.yml --branch "$DEFAULT_BRANCH" --limit 5 \
+            --json status,conclusion,createdAt,url)
+          LAST_COMMIT_AT=$(gh api "repos/${REPO}/commits/${DEFAULT_BRANCH}" --jq '.commit.committer.date')
+
+          PAT_METRICS=$(printf '%s' "$CRON_RUNS" | jq \
+            --argjson now_epoch "$NOW_EPOCH" \
+            --arg last_commit_at "$LAST_COMMIT_AT" '
+            (
+              [ .[] | select(.status == "completed" and .conclusion != "skipped" and .conclusion != "cancelled") ] |
+              sort_by(.createdAt | fromdateiso8601) | reverse
+            ) as $runs |
+            (
+              reduce $runs[] as $r ({count: 0, stop: false};
+                if .stop then .
+                elif $r.conclusion == "success" then .stop = true
+                else .count += 1
+                end
+              )
+            ) as $streak |
+            (($last_commit_at | fromdateiso8601) // 0) as $commit_epoch |
+            (if $commit_epoch > 0 then ([($now_epoch - $commit_epoch) / 86400 | floor, 0] | max) else 999 end) as $days_since_commit |
+            {
+              days_since_commit: $days_since_commit,
+              cron_consecutive_fails: $streak.count,
+              latest_cron_url: (($runs | first | .url) // "")
+            }
+          ')
+
+          DAYS_SINCE_COMMIT=$(printf '%s' "$PAT_METRICS" | jq -r '.days_since_commit')
+          CRON_CONSECUTIVE_FAILS=$(printf '%s' "$PAT_METRICS" | jq -r '.cron_consecutive_fails')
+          LATEST_CRON_URL=$(printf '%s' "$PAT_METRICS" | jq -r '.latest_cron_url')
+          [ -z "$LATEST_CRON_URL" ] && LATEST_CRON_URL="$CRON_URL"
+
+          echo "PAT/活跃度指标: days_since_commit=${DAYS_SINCE_COMMIT}, cron_consecutive_fails=${CRON_CONSECUTIVE_FAILS}"
+
+          if [ "$DAYS_SINCE_COMMIT" -lt 7 ] && [ "$CRON_CONSECUTIVE_FAILS" -lt 3 ]; then
+            OPEN_PAT_ISSUES=$(gh issue list -R "$REPO" --state open --limit 20 --json number,title --jq '
+              [.[] | select(.title | startswith("[刷步数PAT维护告警]")) | .number] | .[]
+            ')
+            if [ -n "$OPEN_PAT_ISSUES" ]; then
+              while IFS= read -r ISSUE_NUM; do
+                [ -z "$ISSUE_NUM" ] && continue
+                gh issue close "$ISSUE_NUM" -R "$REPO" \
+                  --comment "仓库定时提交已恢复正常（距上次提交 ${DAYS_SINCE_COMMIT} 天），自动关闭本告警 Issue。"
+                echo "已自动关闭 PAT 维护告警 Issue #${ISSUE_NUM}"
+              done <<< "$OPEN_PAT_ISSUES"
+            fi
+            exit 0
+          fi
+
+          if [ "$CRON_CONSECUTIVE_FAILS" -ge 3 ]; then
+            PAT_REASON="随机定时工作流（cron.yml）已连续失败 ${CRON_CONSECUTIVE_FAILS} 次，且距上次提交已 ${DAYS_SINCE_COMMIT} 天，可能是 secrets.PAT 已过期或权限失效"
+          else
+            PAT_REASON="仓库已连续 ${DAYS_SINCE_COMMIT} 天无新提交，若满 60 天 GitHub Actions 将自动停用所有定时任务，请检查 secrets.PAT 与 cron.yml"
+          fi
+
+          EXISTING=$(gh issue list -R "$REPO" --state open --limit 50 --json number,title,createdAt,body,comments --jq '
+            [.[] | select(.title | startswith("[刷步数PAT维护告警]"))] | first // empty
+          ')
+
+          COOLDOWN_SEC=72000
+          if [ -n "$EXISTING" ]; then
+            ISSUE_NUM=$(printf '%s' "$EXISTING" | jq -r '.number')
+            ALREADY_NOTIFIED_TODAY=$(printf '%s' "$EXISTING" | jq -r --arg dm "$DATE_MARKER" '
+              ((.body // "") | contains($dm)) or
+              ([.comments[]?.body // ""] | any(contains($dm)))
+            ')
+            LAST_ALERT_TS=$(printf '%s' "$EXISTING" | jq -r '
+              ([ (.body // ""), (.comments[]?.body // "") ] |
+                map(scan("alert-ts:([0-9]+)") | .[0] | tonumber)) as $marker_ts |
+              if ($marker_ts | length) > 0 then ($marker_ts | max)
+              else
+                ([ (.createdAt // empty), (.comments[]?.createdAt // empty) ] |
+                  map(fromdateiso8601) | max // 0)
+              end
+            ')
+
+            if [ "$ALREADY_NOTIFIED_TODAY" = "true" ]; then
+              echo "今日 (${TODAY}) 已在 PAT 告警 Issue #${ISSUE_NUM} 发送过通知，跳过重复提醒。"
+              exit 0
+            fi
+
+            ELAPSED_SINCE_ALERT=$((NOW_EPOCH - LAST_ALERT_TS))
+            if [ "$LAST_ALERT_TS" -gt 0 ] && [ "$ELAPSED_SINCE_ALERT" -lt "$COOLDOWN_SEC" ]; then
+              echo "距离上次 PAT 告警不足 20 小时，跳过重复提醒。"
+              exit 0
+            fi
+
+            COMMENT=$(printf '@%s PAT / 仓库活跃度仍存在异常（**%s**）：\n\n- **异常说明**：%s\n- **巡检时间**：%s\n- **最近 cron 日志**：%s\n\n%s\n' \
+              "$OWNER" "$TODAY" "$PAT_REASON" "$NOW" "$LATEST_CRON_URL" "$MARKER")
+            gh issue comment "$ISSUE_NUM" -R "$REPO" --body "$COMMENT"
+          else
+            BODY=$(printf '@%s\n\n检测到仓库自动提交异常，请及时检查 `PAT` Secret（避免 60 天无提交导致 GitHub Actions 自动停用定时任务）：\n\n- **异常说明**：%s\n- **巡检日期**：%s（巡检时间：%s）\n- **最近 cron 日志**：%s\n\n> 恢复正常提交后将自动关闭本 Issue。\n\n%s\n' \
+              "$OWNER" "$PAT_REASON" "$TODAY" "$NOW" "$LATEST_CRON_URL" "$MARKER")
+            gh issue create -R "$REPO" \
+              --title "[刷步数PAT维护告警] ${TODAY} 请检查 PAT 与定时提交" \
+              --body "$BODY"
+          fi
+
+          if [ -n "${BARK_URL:-}" ]; then
+            CLEAN_BARK=$(printf '%s' "$BARK_URL" | tr -d '[:space:]')
+            if [[ "$CLEAN_BARK" == http://* || "$CLEAN_BARK" == https://* ]]; then
+              BARK_ENDPOINT=$(printf '%s' "$CLEAN_BARK" | sed -E 's#^(https?://[^/]+/[^/?#]+).*#\1#')
+            else
+              CLEAN_BARK="${CLEAN_BARK#/}"
+              CLEAN_BARK="${CLEAN_BARK%%/*}"
+              BARK_ENDPOINT="https://api.day.app/${CLEAN_BARK}"
+            fi
+
+            BARK_PAYLOAD=$(jq -n \
+              --arg title "刷步数 PAT 维护告警" \
+              --arg body "${PAT_REASON}。点击查看 cron 日志。" \
+              --arg group "mimotion-run" \
+              --arg level "timeSensitive" \
+              --arg url "$LATEST_CRON_URL" \
+              '{title: $title, body: $body, group: $group, level: $level, url: $url}')
+
+            BARK_RESP=$(curl -fsS --max-time 15 -X POST "$BARK_ENDPOINT" \
+              -H 'Content-Type: application/json; charset=utf-8' \
+              -d "$BARK_PAYLOAD")
+            BARK_CODE=$(printf '%s' "$BARK_RESP" | jq -r '.code // empty')
+            if [ "$BARK_CODE" != "200" ]; then
+              echo "Bark PAT 告警推送返回异常: $BARK_RESP" >&2
+              exit 1
+            fi
+            echo "Bark PAT 告警推送成功"
+          fi
+
+      - name: 巡检刷步数是否漏跑并自动补跑 / 告警（Issue + Bark）
+        if: always()
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PAT: ${{ secrets.PAT }}
           BARK_URL: ${{ secrets.BARK_URL }}
           REPO: ${{ github.repository }}
           OWNER: ${{ github.repository_owner }}
@@ -336,6 +483,8 @@ jobs:
               sort_by(.createdAt | fromdateiso8601) | reverse
             ) as $completed |
             ([ $completed[] | select(.conclusion == "success" and (((.createdAt | fromdateiso8601) + 28800) | strftime("%Y-%m-%d")) == $today) ] | length) as $today_success_count |
+            ([ $completed[] | select(.conclusion == "success" and (((.createdAt | fromdateiso8601) + 28800) | strftime("%Y-%m-%d")) == $today and ((((.createdAt | fromdateiso8601) + 28800) | strftime("%H")) | tonumber) >= 18) ] | length) as $today_evening_success_count |
+            ([ $completed[] | select(.conclusion != "success" and (((.createdAt | fromdateiso8601) + 28800) | strftime("%Y-%m-%d")) == $today) ] | length) as $today_fail_count |
             ([ $completed[] | select(.conclusion == "success" and (((.createdAt | fromdateiso8601) + 28800) | strftime("%Y-%m-%d")) == $yesterday) ] | length) as $yesterday_success_count |
             (([ $completed[] | select(.conclusion == "success") | (.createdAt | fromdateiso8601) ] | first) // 0) as $last_success_epoch |
             (if $last_success_epoch > 0 then ([($now_epoch - $last_success_epoch) / 60 | floor, 0] | max) else 999999 end) as $min_since_success |
@@ -344,6 +493,8 @@ jobs:
               yesterday: $yesterday,
               active_run_count: $active_run_count,
               today_success_count: $today_success_count,
+              today_evening_success_count: $today_evening_success_count,
+              today_fail_count: $today_fail_count,
               yesterday_success_count: $yesterday_success_count,
               last_success_epoch: $last_success_epoch,
               min_since_success: $min_since_success,
@@ -355,21 +506,40 @@ jobs:
           YESTERDAY=$(printf '%s' "$METRICS" | jq -r '.yesterday')
           ACTIVE_RUN_COUNT=$(printf '%s' "$METRICS" | jq -r '.active_run_count')
           TODAY_SUCCESS_COUNT=$(printf '%s' "$METRICS" | jq -r '.today_success_count')
+          TODAY_EVENING_SUCCESS_COUNT=$(printf '%s' "$METRICS" | jq -r '.today_evening_success_count')
+          TODAY_FAIL_COUNT=$(printf '%s' "$METRICS" | jq -r '.today_fail_count')
           YESTERDAY_SUCCESS_COUNT=$(printf '%s' "$METRICS" | jq -r '.yesterday_success_count')
           LAST_SUCCESS_EPOCH=$(printf '%s' "$METRICS" | jq -r '.last_success_epoch')
           MIN_SINCE_SUCCESS=$(printf '%s' "$METRICS" | jq -r '.min_since_success')
           CURRENT_HOUR_CST=$(printf '%s' "$METRICS" | jq -r '.current_hour_cst')
           ACTIONS_URL=$(printf '%s' "$METRICS" | jq -r '.actions_url')
 
-          echo "漏跑巡检指标: today_success=${TODAY_SUCCESS_COUNT}, yesterday_success=${YESTERDAY_SUCCESS_COUNT}, active_runs=${ACTIVE_RUN_COUNT}, min_since_success=${MIN_SINCE_SUCCESS}, hour_cst=${CURRENT_HOUR_CST}"
+          echo "漏跑巡检指标: today_success=${TODAY_SUCCESS_COUNT}, today_evening_success=${TODAY_EVENING_SUCCESS_COUNT}, today_fail=${TODAY_FAIL_COUNT}, yesterday_success=${YESTERDAY_SUCCESS_COUNT}, active_runs=${ACTIVE_RUN_COUNT}, min_since_success=${MIN_SINCE_SUCCESS}, hour_cst=${CURRENT_HOUR_CST}"
 
-          if [ "$TODAY_SUCCESS_COUNT" -gt 0 ]; then
-            echo "今日 (${TODAY}) 已有 ${TODAY_SUCCESS_COUNT} 次成功记录，无需漏跑告警。"
+          if [ "$ACTIVE_RUN_COUNT" -gt 0 ]; then
+            echo "当前有 ${ACTIVE_RUN_COUNT} 个刷步数任务正在排队或运行中，跳过本次巡检处理。"
             exit 0
           fi
 
-          if [ "$ACTIVE_RUN_COUNT" -gt 0 ]; then
-            echo "当前有 ${ACTIVE_RUN_COUNT} 个刷步数任务正在排队或运行中，跳过本次漏跑告警。"
+          # 傍晚兜底自愈：北京时间 >= 19:00 且 18:00 后尚无成功记录，同时今日无失败记录（纯属定时漏跑/延迟）时自动触发一次补跑
+          if [ "$CURRENT_HOUR_CST" -ge 19 ] && [ "$TODAY_EVENING_SUCCESS_COUNT" -eq 0 ] && [ "$TODAY_FAIL_COUNT" -eq 0 ]; then
+            DISPATCH_OK=false
+            if [ -n "${PAT:-}" ] && GH_TOKEN="$PAT" gh workflow run run.yml -R "$REPO" --ref "$DEFAULT_BRANCH"; then
+              DISPATCH_OK=true
+              echo "已使用 PAT 自动触发刷步数补跑（兜底全天漏跑或傍晚步数未满额）。"
+            elif gh workflow run run.yml -R "$REPO" --ref "$DEFAULT_BRANCH"; then
+              DISPATCH_OK=true
+              echo "PAT 不可用或未配置，已回退使用 GITHUB_TOKEN 自动触发刷步数补跑。"
+            else
+              echo "自动触发刷步数补跑失败，将继续执行漏跑告警判断。" >&2
+            fi
+            if [ "$DISPATCH_OK" = "true" ]; then
+              exit 0
+            fi
+          fi
+
+          if [ "$TODAY_SUCCESS_COUNT" -gt 0 ]; then
+            echo "今日 (${TODAY}) 已有 ${TODAY_SUCCESS_COUNT} 次成功记录，无需漏跑告警。"
             exit 0
           fi
 
