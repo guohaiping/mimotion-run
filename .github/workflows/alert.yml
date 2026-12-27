@@ -5,6 +5,9 @@ on:
     workflows: ["刷步数"]
     types:
       - completed
+  schedule:
+    # 每天北京时间 21:30 巡检，防止 GitHub Actions 全天漏跑时无失败事件触发告警
+    - cron: '30 13 * * *'
   workflow_dispatch:
 
 permissions:
@@ -297,3 +300,181 @@ jobs:
             exit 1
           fi
           echo "Bark 测试推送成功"
+
+  check-missed-run:
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    if: github.event_name == 'schedule'
+    steps:
+      - name: 巡检刷步数是否漏跑并发送告警（Issue + Bark）
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BARK_URL: ${{ secrets.BARK_URL }}
+          REPO: ${{ github.repository }}
+          OWNER: ${{ github.repository_owner }}
+          DEFAULT_BRANCH: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+
+          NOW_EPOCH=$(date -u +%s)
+          TODAY=$(TZ=Asia/Shanghai date +%Y-%m-%d)
+          NOW=$(TZ=Asia/Shanghai date '+%Y-%m-%d %H:%M:%S CST')
+          DATE_MARKER="alert-date:${TODAY}"
+          MARKER="<!-- alert-date:${TODAY} alert-ts:${NOW_EPOCH} -->"
+
+          RUNS_JSON=$(gh run list -R "$REPO" --workflow run.yml --branch "$DEFAULT_BRANCH" --limit 50 \
+            --json databaseId,status,conclusion,createdAt,url)
+
+          METRICS=$(printf '%s' "$RUNS_JSON" | jq \
+            --argjson now_epoch "$NOW_EPOCH" \
+            --arg repo "$REPO" '
+            (($now_epoch + 28800) | strftime("%Y-%m-%d")) as $today |
+            ((($now_epoch + 28800) - 86400) | strftime("%Y-%m-%d")) as $yesterday |
+            ([ .[] | select(.status != "completed") ] | length) as $active_run_count |
+            (
+              [ .[] | select(.status == "completed" and .conclusion != "skipped" and .conclusion != "cancelled") ] |
+              sort_by(.createdAt | fromdateiso8601) | reverse
+            ) as $completed |
+            ([ $completed[] | select(.conclusion == "success" and (((.createdAt | fromdateiso8601) + 28800) | strftime("%Y-%m-%d")) == $today) ] | length) as $today_success_count |
+            ([ $completed[] | select(.conclusion == "success" and (((.createdAt | fromdateiso8601) + 28800) | strftime("%Y-%m-%d")) == $yesterday) ] | length) as $yesterday_success_count |
+            (([ $completed[] | select(.conclusion == "success") | (.createdAt | fromdateiso8601) ] | first) // 0) as $last_success_epoch |
+            (if $last_success_epoch > 0 then ([($now_epoch - $last_success_epoch) / 60 | floor, 0] | max) else 999999 end) as $min_since_success |
+            {
+              today: $today,
+              yesterday: $yesterday,
+              active_run_count: $active_run_count,
+              today_success_count: $today_success_count,
+              yesterday_success_count: $yesterday_success_count,
+              last_success_epoch: $last_success_epoch,
+              min_since_success: $min_since_success,
+              current_hour_cst: ((($now_epoch + 28800) | strftime("%H")) | tonumber),
+              actions_url: ("https://github.com/" + $repo + "/actions/workflows/run.yml")
+            }
+          ')
+
+          YESTERDAY=$(printf '%s' "$METRICS" | jq -r '.yesterday')
+          ACTIVE_RUN_COUNT=$(printf '%s' "$METRICS" | jq -r '.active_run_count')
+          TODAY_SUCCESS_COUNT=$(printf '%s' "$METRICS" | jq -r '.today_success_count')
+          YESTERDAY_SUCCESS_COUNT=$(printf '%s' "$METRICS" | jq -r '.yesterday_success_count')
+          LAST_SUCCESS_EPOCH=$(printf '%s' "$METRICS" | jq -r '.last_success_epoch')
+          MIN_SINCE_SUCCESS=$(printf '%s' "$METRICS" | jq -r '.min_since_success')
+          CURRENT_HOUR_CST=$(printf '%s' "$METRICS" | jq -r '.current_hour_cst')
+          ACTIONS_URL=$(printf '%s' "$METRICS" | jq -r '.actions_url')
+
+          echo "漏跑巡检指标: today_success=${TODAY_SUCCESS_COUNT}, yesterday_success=${YESTERDAY_SUCCESS_COUNT}, active_runs=${ACTIVE_RUN_COUNT}, min_since_success=${MIN_SINCE_SUCCESS}, hour_cst=${CURRENT_HOUR_CST}"
+
+          if [ "$TODAY_SUCCESS_COUNT" -gt 0 ]; then
+            echo "今日 (${TODAY}) 已有 ${TODAY_SUCCESS_COUNT} 次成功记录，无需漏跑告警。"
+            exit 0
+          fi
+
+          if [ "$ACTIVE_RUN_COUNT" -gt 0 ]; then
+            echo "当前有 ${ACTIVE_RUN_COUNT} 个刷步数任务正在排队或运行中，跳过本次漏跑告警。"
+            exit 0
+          fi
+
+          SHOULD_ALERT=false
+          ALERT_REASON=""
+          if [ "$CURRENT_HOUR_CST" -ge 18 ] && [ "$MIN_SINCE_SUCCESS" -ge 1080 ]; then
+            SHOULD_ALERT=true
+            ALERT_REASON="今日截至 ${CURRENT_HOUR_CST} 时仍未检测到刷步数成功记录（疑似定时任务漏跑）"
+          elif [ "$CURRENT_HOUR_CST" -lt 18 ] && [ "$YESTERDAY_SUCCESS_COUNT" -eq 0 ] && [ "$MIN_SINCE_SUCCESS" -ge 1440 ]; then
+            SHOULD_ALERT=true
+            ALERT_REASON="昨日 (${YESTERDAY}) 全天未检测到刷步数成功记录（疑似定时任务漏跑）"
+          elif [ "$MIN_SINCE_SUCCESS" -ge 1680 ]; then
+            SHOULD_ALERT=true
+            ALERT_REASON="已超过 1 天未检测到刷步数成功记录（疑似定时任务漏跑）"
+          fi
+
+          if [ "$SHOULD_ALERT" != "true" ]; then
+            echo "暂未达到漏跑告警阈值，跳过通知。"
+            exit 0
+          fi
+
+          if [ "$LAST_SUCCESS_EPOCH" -eq 0 ]; then
+            FAIL_DURATION_TEXT="近 50 次均无成功记录"
+          elif [ "$MIN_SINCE_SUCCESS" -ge 1440 ]; then
+            DAYS=$((MIN_SINCE_SUCCESS / 1440))
+            REM_HOURS=$(((MIN_SINCE_SUCCESS % 1440) / 60))
+            if [ "$REM_HOURS" -gt 0 ]; then
+              FAIL_DURATION_TEXT="已超 ${DAYS} 天 ${REM_HOURS} 小时未成功"
+            else
+              FAIL_DURATION_TEXT="已超 ${DAYS} 天未成功"
+            fi
+          else
+            FAIL_DURATION_TEXT="距上次成功约 $((MIN_SINCE_SUCCESS / 60)) 小时"
+          fi
+
+          EXISTING=$(gh issue list -R "$REPO" --state open --limit 50 --json number,title,createdAt,body,comments --jq '
+            [.[] | select(.title | startswith("[刷步数监控告警]"))] | first // empty
+          ')
+
+          COOLDOWN_SEC=72000
+          if [ -n "$EXISTING" ]; then
+            ISSUE_NUM=$(printf '%s' "$EXISTING" | jq -r '.number')
+            ALREADY_NOTIFIED_TODAY=$(printf '%s' "$EXISTING" | jq -r --arg dm "$DATE_MARKER" '
+              ((.body // "") | contains($dm)) or
+              ([.comments[]?.body // ""] | any(contains($dm)))
+            ')
+            LAST_ALERT_TS=$(printf '%s' "$EXISTING" | jq -r '
+              ([ (.body // ""), (.comments[]?.body // "") ] |
+                map(scan("alert-ts:([0-9]+)") | .[0] | tonumber)) as $marker_ts |
+              if ($marker_ts | length) > 0 then ($marker_ts | max)
+              else
+                ([ (.createdAt // empty), (.comments[]?.createdAt // empty) ] |
+                  map(fromdateiso8601) | max // 0)
+              end
+            ')
+
+            if [ "$ALREADY_NOTIFIED_TODAY" = "true" ]; then
+              echo "今日 (${TODAY}) 已在 Issue #${ISSUE_NUM} 发送过告警，跳过重复通知。"
+              exit 0
+            fi
+
+            ELAPSED_SINCE_ALERT=$((NOW_EPOCH - LAST_ALERT_TS))
+            if [ "$LAST_ALERT_TS" -gt 0 ] && [ "$ELAPSED_SINCE_ALERT" -lt "$COOLDOWN_SEC" ]; then
+              echo "距离上次告警仅 $((ELAPSED_SINCE_ALERT / 3600)) 小时（冷却 20 小时），跳过重复通知。"
+              exit 0
+            fi
+
+            COMMENT=$(printf '@%s 漏跑巡检发现刷步数任务在 **%s** 仍未成功：\n\n- **触发原因**：%s\n- **巡检时间**：%s\n- **距上次成功**：%s\n- **工作流页面**：%s\n\n%s\n' \
+              "$OWNER" "$TODAY" "$ALERT_REASON" "$NOW" "$FAIL_DURATION_TEXT" "$ACTIONS_URL" "$MARKER")
+            gh issue comment "$ISSUE_NUM" -R "$REPO" --body "$COMMENT"
+          else
+            BODY=$(printf '@%s\n\n「刷步数」定时任务疑似漏跑，今日未检测到成功记录，请前往 Actions 检查或手动补跑：\n\n- **触发原因**：%s\n- **巡检日期**：%s（巡检时间：%s）\n- **距上次成功**：%s\n- **工作流页面**：%s\n\n> 后续任务恢复成功后将自动关闭本 Issue；持续异常期间约每 24 小时最多提醒一次。\n\n%s\n' \
+              "$OWNER" "$ALERT_REASON" "$TODAY" "$NOW" "$FAIL_DURATION_TEXT" "$ACTIONS_URL" "$MARKER")
+            gh issue create -R "$REPO" \
+              --title "[刷步数监控告警] ${TODAY} 刷步数疑似漏跑" \
+              --body "$BODY"
+          fi
+
+          if [ -n "${BARK_URL:-}" ]; then
+            CLEAN_BARK=$(printf '%s' "$BARK_URL" | tr -d '[:space:]')
+            if [[ "$CLEAN_BARK" == http://* || "$CLEAN_BARK" == https://* ]]; then
+              BARK_ENDPOINT=$(printf '%s' "$CLEAN_BARK" | sed -E 's#^(https?://[^/]+/[^/?#]+).*#\1#')
+            else
+              CLEAN_BARK="${CLEAN_BARK#/}"
+              CLEAN_BARK="${CLEAN_BARK%%/*}"
+              BARK_ENDPOINT="https://api.day.app/${CLEAN_BARK}"
+            fi
+
+            BARK_PAYLOAD=$(jq -n \
+              --arg title "刷步数漏跑告警" \
+              --arg body "${TODAY} 尚未刷新成功（${FAIL_DURATION_TEXT}），点击前往 Actions 查看或手动补跑。" \
+              --arg group "mimotion-run" \
+              --arg level "timeSensitive" \
+              --arg url "$ACTIONS_URL" \
+              '{title: $title, body: $body, group: $group, level: $level, url: $url}')
+
+            BARK_RESP=$(curl -fsS --max-time 15 -X POST "$BARK_ENDPOINT" \
+              -H 'Content-Type: application/json; charset=utf-8' \
+              -d "$BARK_PAYLOAD")
+            BARK_CODE=$(printf '%s' "$BARK_RESP" | jq -r '.code // empty')
+            if [ "$BARK_CODE" != "200" ]; then
+              echo "Bark 推送返回异常: $BARK_RESP" >&2
+              exit 1
+            fi
+            echo "Bark 推送成功"
+          else
+            echo "未配置 BARK_URL Secret，跳过 Bark 推送。"
+          fi
