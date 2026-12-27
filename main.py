@@ -225,16 +225,22 @@ class MiMotion():
             print(f"[获取时间戳] 外部接口异常，回退本地时间戳: {e}")
         return local_ms
 
+    @staticmethod
+    def _parse_step_bound(raw_val, default_val, field_name):
+        if raw_val is None or str(raw_val).strip() == "":
+            return default_val
+        try:
+            return max(int(str(raw_val).strip()), 0)
+        except Exception as e:
+            print(f"[步数范围] {field_name}={raw_val!r} 解析失败 ({e})，使用默认值 {default_val}")
+            return default_val
+
     def _calculate_step(self, user, now_bj):
         """按北京时间分钟进度生成当日单调不递减步数（20:00 达满额），且每天、每账号目标随机分布。"""
-        try:
-            min_step = max(int(self.check_item.get("min_step", 10000)), 0)
-            max_step = max(int(self.check_item.get("max_step", 19999)), 0)
-            if min_step > max_step:
-                min_step, max_step = max_step, min_step
-        except Exception as e:
-            print(f'步数范围初始化失败: {e}，使用默认值')
-            min_step, max_step = 10000, 19999
+        min_step = self._parse_step_bound(self.check_item.get("min_step"), 10000, "min_step")
+        max_step = self._parse_step_bound(self.check_item.get("max_step"), 19999, "max_step")
+        if min_step > max_step:
+            min_step, max_step = max_step, min_step
 
         if max_step > self.MAX_SAFE_STEP:
             print(f"[步数范围] max_step={max_step} 超过微信运动安全上限 {self.MAX_SAFE_STEP}，已自动截断")
@@ -503,20 +509,29 @@ def send_notifications(datas, msg):
 if __name__ == "__main__":
     try:
         datas = json.loads(os.environ["CONFIG"])
+        if not isinstance(datas, dict):
+            raise ValueError("CONFIG 顶层必须为 JSON 对象")
         msg = ""
         has_failure = False
         items = datas.get("MIMOTION") or []
-        if not items:
-            print("未配置 MIMOTION 账号")
+        if not isinstance(items, list) or not items:
+            print("未配置有效的 MIMOTION 账号列表")
             has_failure = True
+            items = []
         for i, check_item in enumerate(items):
+            if not isinstance(check_item, dict):
+                bad_msg = f"帐号信息: 第 {i + 1} 项配置格式错误\n修改信息: 配置项必须为对象\n"
+                print(bad_msg)
+                msg += bad_msg
+                has_failure = True
+                continue
             runner = MiMotion(check_item=check_item)
             msg += runner.main()
             if not runner.success:
                 has_failure = True
             if i < len(items) - 1:
                 time.sleep(10)
-        if items:
+        if items and msg:
             send_notifications(datas, msg)
         if has_failure:
             sys.exit(1)

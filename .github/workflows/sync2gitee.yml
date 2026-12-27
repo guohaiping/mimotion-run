@@ -9,7 +9,9 @@ on:
 
 jobs:
   repo-sync:
-    if: github.event_name == 'workflow_dispatch' || vars.ENABLE_SYNC_GITEE == 'true'
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (vars.ENABLE_SYNC_GITEE == 'true' && github.event.workflow_run.conclusion == 'success')
     env:
       dst_key: ${{ secrets.GITEE_PRIVATE_KEY }}
       dst_token: ${{ secrets.GITEE_TOKEN }}

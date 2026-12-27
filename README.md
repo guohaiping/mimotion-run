@@ -80,14 +80,14 @@
 | 名称 | 类型 | 是否必填 | 说明 |
 | :--- | :--- | :--- | :--- |
 | `PAT` | Secret | 必填 | GitHub Personal Access Token（需勾选 `repo` 和 `workflow` 权限），用于 `.github/workflows/cron.yml` 每日随机更新定时分钟数并保持仓库活跃。 |
-| `BARK_URL` | Secret | 可选 | Bark 推送地址或 Device Key（如 `https://api.day.app/your_key`），用于 `.github/workflows/alert.yml` 在持续失败或漏跑时推送告警；可在 Actions 中手动触发 `刷步数失败告警` 进行测试。 |
+| `BARK_URL` | Secret | 可选 | Bark 推送地址或 Device Key（如 `https://api.day.app/your_key`），用于 `.github/workflows/alert.yml` 在持续失败或漏跑时推送告警；可在 Actions 中手动触发 `刷步数失败告警` 并选择 `mode=test-bark` 进行测试。 |
 | `ENABLE_SYNC_GITEE` | Variable | 可选 | 设为 `true` 时启用 `.github/workflows/sync2gitee.yml` 自动同步至 Gitee（同时需配置 `GITEE_PRIVATE_KEY`、`GITEE_TOKEN`、`GITEE_USER` 三个 Secret）；未设置时默认跳过，不消耗 Runner。 |
 
 ### 三、自定义启动时间与告警说明
 
 - **定时时段**：编辑 `.github/workflows/run.yml` 中的 `schedule -> cron`（注意为 **UTC 时间**，即 `北京时间 - 8`）。分钟数由 `.github/workflows/cron.yml` 在每日首次刷步数成功后自动随机更新一次（范围 `10~55`）。
 - **步数递增**：[main.py](main.py) 按北京时间分钟进度单调递增计算步数，**20:00 即达当日 100% 目标**，单日安全上限钳位在 `98800` 步以内；同一账号当天内多次运行不会倒退，且每天、每个账号在 `[min_step, max_step]` 内目标随机不同。
-- **失败告警、自愈补跑与 PAT 巡检**：`.github/workflows/alert.yml` 在当日无成功记录且达到持续失败阈值（连续失败 ≥ 3 次、连续失败 ≥ 2 次且跨度 ≥ 4 小时、北京时间 ≥ 17:00 且距上次成功 ≥ 18 小时、或超 28 小时未成功）时发送 Issue + Bark 告警；每晚北京时间 21:30 还会自动巡检——若 18:00 后尚无成功记录且当日无故障则**自动触发一次刷步数补跑**（兜底全天漏跑或傍晚步数偏低），同时监控 `PAT` 与仓库活跃度（连续失败或超 7 天无提交即告警，防止 60 天不活跃停用定时任务）。告警具备同日去重与 20 小时冷却，恢复后自动关闭对应 Issue。
+- **失败告警、自愈补跑与 PAT 巡检**：`.github/workflows/alert.yml` 在当日无成功记录且达到持续失败阈值（连续失败 ≥ 3 次、连续失败 ≥ 2 次且跨度 ≥ 4 小时、北京时间 ≥ 17:00 且距上次成功 ≥ 18 小时、或超 28 小时未成功）时发送 Issue + Bark 告警；每晚北京时间 **20:20 与 21:50** 双时点自动巡检（也可在 Actions 页面手动以 `mode=check` 触发）——若 **20:00 后尚无满额成功记录**且今日最近一次运行未处于故障态，则**自动触发一次刷步数满额补跑**，同时监控 `PAT` 有效性及仓库活跃度（`PAT` 失效、连续失败或超 7 天无提交即告警，防止 60 天不活跃停用定时任务）。告警具备同日去重与 20 小时冷却，恢复后自动关闭对应 Issue。
 
 ## 注意事项
 
