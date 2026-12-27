@@ -1,117 +1,100 @@
 # mimotion
-![ 刷步数](https://github.com/xunichanghuan/mimotion-run/actions/workflows/run.yml/badge.svg)
-[![GitHub forks](https://img.shields.io/github/forks/xunichanghuan/mimotion-run?style=flat-square)](https://github.com/xunichanghuan/mimotion-run/network)
-[![GitHub stars](https://img.shields.io/github/stars/xunichanghuan/mimotion-run?style=flat-square)](https://github.com/xunichanghuan/mimotion-run/stargazers)
-[![GitHub issues](https://img.shields.io/github/issues/xunichanghuan/mimotion-run?style=flat-square)](https://github.com/xunichanghuan/mimotion-run/issues)
+![刷步数](https://github.com/guohaiping/mimotion-run/actions/workflows/run.yml/badge.svg)
+[![GitHub forks](https://img.shields.io/github/forks/guohaiping/mimotion-run?style=flat-square)](https://github.com/guohaiping/mimotion-run/network)
+[![GitHub stars](https://img.shields.io/github/stars/guohaiping/mimotion-run?style=flat-square)](https://github.com/guohaiping/mimotion-run/stargazers)
+[![GitHub issues](https://img.shields.io/github/issues/guohaiping/mimotion-run?style=flat-square)](https://github.com/guohaiping/mimotion-run/issues)
 
 # 小米运动自动刷步数
 
-> 小米运动自动刷步数
+> 基于 GitHub Actions 的小米运动（Zepp Life）自动刷步数工具，支持同步至微信运动、支付宝，内置网络重试、随机定时、持续失败与漏跑告警（GitHub Issue + Bark）。
 
-## Github Actions 部署指南
+## GitHub Actions 部署指南
 
 ### 一、Fork 此仓库
 
-### 二、设置账号密码
-# 20230224新增
-添加名为  **CONFIG**的变量: Settings-->Secrets-->New secret ,使用下面json模板配置多账户，支持邮箱,手机号
-```
+### 二、设置 Secrets 与 Variables
+
+在仓库 `Settings -> Secrets and variables -> Actions` 中配置：
+
+#### 1. `CONFIG`（必填 Secret）
+
+使用如下 JSON 模板配置多账户（支持邮箱、手机号）及可选推送通道：
+
+```json
 {
-  "TG_BOT_TOKEN": "telegram TG_BOT_TOKEN，如果没有，请留空",
-  "TG_USER_ID": "telegram TG_USER_ID，如果没有，请留空",
-  "SKEY": "酷推skey，如果没有，请留空",
-  "SCKEY": "server酱sckey，如果没有，请留空",
-  "POSITION": "是否开启企业微信推送，如果没有，请留空",
-  "CORPID": "企业ID， 登陆企业微信，在我的企业-->企业信息里查看，如果没有，请留空",
-  "CORPSECRET": "企业微信自建自建应用，每个自建应用里都有单独的secret，如果没有，请留空",
-  "AGENTID": "填写你的企业微信自建应用ID，不加引号，是个整型常数,就是AgentId，如果没有，请留空",
-  "TOUSER": "指定接收消息的成员，成员ID列表（多个接收者用”&#166;”分隔，最多支持1000个）。特殊情况：指定为”@all”，则向该企业应用的全部成员发送如果没有，请留空",
-  "TOPARTY": "指定接收消息的部门，部门ID列表，多个接收者用”&#166;”分隔，最多支持100个。当touser为”@all”时填写”@all”，如果没有，请留空",
-  "TOTAG": "指定接收消息的标签，标签ID列表，多个接收者用”&#166;”分隔，最多支持100个。当touser为”@all”时填写”@all”，如果没有，请留空",
-  "OPEN_GET_WEATHER": "开启根据地区天气情况降低步数，如果没有，请留空",
-  "AREA": "设置获取天气的地区（上面开启后必填）如 北京 ，如果没有，请留空",
-  "QWEATHER": "此处填写和风天气 Private KEY，申请地址https://console.qweather.com/#/apps，如果没有，请留空",
+  "TG_BOT_TOKEN": "Telegram 机器人 Token，不需要请留空",
+  "TG_USER_ID": "Telegram User ID，不需要请留空（需与 TG_BOT_TOKEN 同时配置）",
+  "SKEY": "酷推 skey，不需要请留空",
+  "SCKEY": "Server酱 SendKey（优先新版 Turbo 接口 sctapi.ftqq.com），不需要请留空",
+  "POSITION": false,
+  "CORPID": "企业微信企业 ID，不需要请留空",
+  "CORPSECRET": "企业微信自建应用 secret，不需要请留空",
+  "AGENTID": "企业微信自建应用 AgentId（整数或数字字符串），不需要请留空",
+  "TOUSER": "接收消息的成员 ID（多个用 | 分隔，全部填 @all），不需要请留空",
+  "TOPARTY": "接收消息的部门 ID，不需要请留空",
+  "TOTAG": "接收消息的标签 ID，不需要请留空",
   "MIMOTION": [
     {
       "max_step": "20000",
       "min_step": "10000",
-      "password": "Sitoi",
+      "password": "your_password",
       "user": "18888xxxxxx"
     },
     {
-      "max_step": "多账号 最大步数填写，请参考上面",
-      "min_step": "多账号 最小步数填写，请参考上面",
-      "password": "多账号 密码填写，请参考上面",
-      "user": "多账号 手机号填写，请参考上面"
+      "max_step": "多账号最大步数",
+      "min_step": "多账号最小步数",
+      "password": "多账号密码",
+      "user": "多账号手机号或邮箱"
     }
   ]
 }
 ```
-> 添加名为  **PAT** 的变量: Settings-->Secrets-->New secret
 
-| Secrets |  格式  |
-| -------- | ----- |
-| PAT |   此处**PAT**需要申请，值为github token，教程详见：https://www.jianshu.com/p/bb82b3ad1d11 ,需要repo和workflow权限,此项必填，避免git push的权限错误。 |
-
-**CONFIG**示例
-```
+**最小可用 `CONFIG` 示例**：
+```json
 {
   "TG_BOT_TOKEN": "",
   "TG_USER_ID": "",
   "SKEY": "",
   "SCKEY": "",
-  "POSITION": "",
+  "POSITION": false,
   "CORPID": "",
   "CORPSECRET": "",
   "AGENTID": "",
   "TOUSER": "",
   "TOPARTY": "",
   "TOTAG": "",
-  "OPEN_GET_WEATHER": "",
-  "AREA": "",
-  "QWEATHER": "",
   "MIMOTION": [
     {
       "max_step": "20000",
       "min_step": "10000",
-      "password": "Sitoi",
+      "password": "your_password",
       "user": "18888xxxxxx"
-    },
-    {
-      "max_step": "多账号 最大步数填写，请参考上面",
-      "min_step": "多账号 最小步数填写，请参考上面",
-      "password": "多账号 密码填写，请参考上面",
-      "user": "多账号 手机号填写，请参考上面"
     }
   ]
 }
 ```
 
-### 三、自定义启动时间
+#### 2. 其他 Secrets / Variables
 
-编辑 **random_cron.sh**
-修改其中**if**语句的判断时间为UTC时间，即**北京时间-8**，如北京时间8点为UTC时间0点，需要运行的时间-8就是UTC时间
+| 名称 | 类型 | 是否必填 | 说明 |
+| :--- | :--- | :--- | :--- |
+| `PAT` | Secret | 必填 | GitHub Personal Access Token（需勾选 `repo` 和 `workflow` 权限），用于 `.github/workflows/cron.yml` 每日随机更新定时分钟数并保持仓库活跃。 |
+| `BARK_URL` | Secret | 可选 | Bark 推送地址或 Device Key（如 `https://api.day.app/your_key`），用于 `.github/workflows/alert.yml` 在持续失败或漏跑时推送告警；可在 Actions 中手动触发 `刷步数失败告警` 进行测试。 |
+| `ENABLE_SYNC_GITEE` | Variable | 可选 | 设为 `true` 时启用 `.github/workflows/sync2gitee.yml` 自动同步至 Gitee（同时需配置 `GITEE_PRIVATE_KEY`、`GITEE_TOKEN`、`GITEE_USER` 三个 Secret）；未设置时默认跳过，不消耗 Runner。 |
 
+### 三、自定义启动时间与告警说明
 
+- **定时时段**：编辑 `.github/workflows/run.yml` 中的 `schedule -> cron`（注意为 **UTC 时间**，即 `北京时间 - 8`）。分钟数由 `.github/workflows/cron.yml` 在每日首次刷步数成功后自动随机更新一次（范围 `10~55`）。
+- **步数递增**：[main.py](main.py) 按北京时间分钟进度单调递增计算步数，同一账号当天内多次运行不会出现步数倒退，且每天、每个账号在 `[min_step, max_step]` 内目标随机不同。
+- **失败与漏跑告警**：`.github/workflows/alert.yml` 仅在当日无成功记录且达到持续失败阈值（连续失败 ≥ 3 次、连续失败 ≥ 2 次且跨度 ≥ 4 小时、北京时间 ≥ 17:00 且距上次成功 ≥ 18 小时、或超 28 小时未成功）时发送 Issue + Bark 告警；此外每晚北京时间 21:30 还会自动执行一次漏跑巡检。告警具备同日去重与 20 小时冷却，任务恢复成功后自动关闭对应 Issue。
 
 ## 注意事项
 
-1. 每天运行七次，由random_cron.sh控制，分钟为随机值
+1. 定时配置（`cron`）均为 **UTC 时间**，`北京时间 = UTC + 8`。
+2. 多账号配置中每个元素的 `user`、`password`、`min_step`、`max_step` 请准确对应。
+3. Server 酱注册地址：[点我](https://sct.ftqq.com/)；Telegram 推送获取方式见 [TG_PUSH.md](TG_PUSH.md)。
+4. 如果支付宝没有更新步数，请到 Zepp Life（原小米运动）-> 设置 -> 账号 -> 注销账号 -> 清空数据，然后重新登录并重新绑定第三方。
+5. 小米运动 App 内可能不会实时展示模拟步数，主要同步给已绑定的微信运动、支付宝等第三方平台。
+6. 请注意，账号不是【小米账号】，而是【小米运动 / Zepp Life】的账号。
 
-2. 多账户的数量和密码请一定要对上 不然无法使用!!!
-
-3. 启动时间得是UTC时间!
-
-4. server酱注册地址 [点我](https://sct.ftqq.com/)
-
-5. 如果支付宝没有更新步数,到小米运动->设置->账号->注销账号->清空数据,然后重新登录,重新绑定第三方
-
-6. 小米运动不会更新步数，只有关联的会同步！！！！！
-
-7. 请各位在使用时Fork[主分支](https://github.com/xunichanghuan/mimotion-run/)，防止出现不必要的bug.
-
-8. 请注意，账号不是 [小米账号]，而是 [小米运动] 的账号。
-
-## 历史Star数 
-
-[![Stargazers over time](https://starchart.cc/xunichanghuan/mimotion-run.svg)](https://starchart.cc/xunichanghuan/mimotion-run)

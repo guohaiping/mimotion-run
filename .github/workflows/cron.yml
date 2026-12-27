@@ -13,9 +13,18 @@ jobs:
       - uses: actions/checkout@v7
         with:
           token: ${{ secrets.PAT }} #此处PAT需要申请，教程详见：https://www.jianshu.com/p/bb82b3ad1d11,需要repo和workflow权限
+          fetch-depth: 20
       - name: random cron
         run: |
-          CURRENT_MIN=$(sed -nE "s/^[[:space:]]*- cron: '([0-9]+) [^[:space:]]+ \* \* \*'/\1/p" .github/workflows/run.yml | head -n 1)
+          set -euo pipefail
+          TODAY=$(TZ=Asia/Shanghai date +%Y-%m-%d)
+          LAST_CRON_DATE=$(TZ=Asia/Shanghai git log -1 --grep='^random cron\.$' --format=%cd --date=format-local:'%Y-%m-%d' -- .github/workflows/run.yml || true)
+          if [ "$LAST_CRON_DATE" = "$TODAY" ]; then
+            echo "今日 (${TODAY}) 已随机更新过 cron，跳过重复提交"
+            exit 0
+          fi
+
+          CURRENT_MIN=$(awk -F"'" '/^[[:space:]]*- cron:/ { split($2, a, " "); print a[1]; exit }' .github/workflows/run.yml)
           NEW_MIN=$((10 + RANDOM % 46))
           if [ "$NEW_MIN" = "$CURRENT_MIN" ]; then
             NEW_MIN=$((10 + (NEW_MIN - 10 + 1) % 46))

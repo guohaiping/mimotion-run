@@ -5,20 +5,23 @@ on:
     workflows: ["随机定时运行"]
     types:
       - completed
+  workflow_dispatch:
 
 jobs:
   repo-sync:
+    if: github.event_name == 'workflow_dispatch' || vars.ENABLE_SYNC_GITEE == 'true'
     env:
       dst_key: ${{ secrets.GITEE_PRIVATE_KEY }}
       dst_token: ${{ secrets.GITEE_TOKEN }}
       gitee_user: ${{ secrets.GITEE_USER }}
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           persist-credentials: false
       - name: sync github -> gitee
-        uses: Yikun/hub-mirror-action@master
+        uses: Yikun/hub-mirror-action@ba51c01b28a6c9f95a25d4f1bcf6af2a147c0e18 # v1.5+ (2026-05-07)
         if: env.dst_key && env.dst_token && env.gitee_user
         with:
           # 必选，需要同步的 Github 用户（源）
