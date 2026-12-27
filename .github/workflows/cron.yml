@@ -4,11 +4,17 @@ on:
     workflows: ["刷步数"]
     types:
       - completed
+concurrency:
+  group: mimotion-cron
+  cancel-in-progress: false
+
 jobs:
   repo-sync:
     runs-on: ubuntu-latest
     timeout-minutes: 3
-    if: github.event.workflow_run.conclusion == 'success'
+    if: >-
+      github.event.workflow_run.conclusion == 'success' &&
+      github.event.workflow_run.head_branch == github.event.repository.default_branch
     steps:
       - uses: actions/checkout@v7
         with:
