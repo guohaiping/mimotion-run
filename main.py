@@ -237,7 +237,7 @@ class MiMotion():
 
     def _calculate_step(self, user, now_bj):
         """按北京时间分钟进度生成当日单调不递减步数（20:00 达满额），且每天、每账号目标随机分布。"""
-        min_step = self._parse_step_bound(self.check_item.get("min_step"), 10000, "min_step")
+        min_step = max(self._parse_step_bound(self.check_item.get("min_step"), 16500, "min_step"), 16500)
         max_step = self._parse_step_bound(self.check_item.get("max_step"), 19999, "max_step")
         if min_step > max_step:
             min_step, max_step = max_step, min_step
