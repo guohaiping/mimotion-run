@@ -6,9 +6,10 @@ on:
     types:
       - completed
   schedule:
-    # 每天北京时间 20:20 与 21:50 双时点巡检，确保午夜前有充足延迟缓冲
-    - cron: '20 12 * * *'
-    - cron: '50 13 * * *'
+    # 提前错峰在每天北京时间 17:15、18:45、20:30 巡检，吸收 GitHub Actions 晚间队列延迟，尽量在午夜前命中 >=20:00 满额补跑
+    - cron: '15 9 * * *'
+    - cron: '45 10 * * *'
+    - cron: '30 12 * * *'
   workflow_dispatch:
     inputs:
       mode:
@@ -519,6 +520,7 @@ jobs:
             ([ $today_runs[] | select(.conclusion != "success" and (((((.createdAt | try fromdateiso8601 catch 0)) + 28800) | strftime("%H")) | tonumber) >= 20) ] | length) as $today_full_fail_count |
             (($today_runs | first | .conclusion) // "none") as $latest_today_conclusion |
             ([ $completed[] | select(.conclusion == "success" and ((((.createdAt | try fromdateiso8601 catch 0)) + 28800) | strftime("%Y-%m-%d")) == $yesterday) ] | length) as $yesterday_success_count |
+            (([ $completed[] | select(((((.createdAt | try fromdateiso8601 catch 0)) + 28800) | strftime("%Y-%m-%d")) < $yesterday) ] | length) > 0) as $has_history_before_yesterday |
             (([ $completed[] | select(.conclusion == "success") | (.createdAt | try fromdateiso8601 catch empty) ] | first) // 0) as $last_success_epoch |
             (if $last_success_epoch > 0 then ([($now_epoch - $last_success_epoch) / 60 | floor, 0] | max) else 999999 end) as $min_since_success |
             {
@@ -530,6 +532,7 @@ jobs:
               today_full_fail_count: $today_full_fail_count,
               latest_today_conclusion: $latest_today_conclusion,
               yesterday_success_count: $yesterday_success_count,
+              has_history_before_yesterday: $has_history_before_yesterday,
               last_success_epoch: $last_success_epoch,
               min_since_success: $min_since_success,
               current_hour_cst: ((($now_epoch + 28800) | strftime("%H")) | tonumber),
@@ -544,12 +547,13 @@ jobs:
           TODAY_FULL_FAIL_COUNT=$(printf '%s' "$METRICS" | jq -r '.today_full_fail_count')
           LATEST_TODAY_CONCLUSION=$(printf '%s' "$METRICS" | jq -r '.latest_today_conclusion')
           YESTERDAY_SUCCESS_COUNT=$(printf '%s' "$METRICS" | jq -r '.yesterday_success_count')
+          HAS_HISTORY_BEFORE_YESTERDAY=$(printf '%s' "$METRICS" | jq -r '.has_history_before_yesterday')
           LAST_SUCCESS_EPOCH=$(printf '%s' "$METRICS" | jq -r '.last_success_epoch')
           MIN_SINCE_SUCCESS=$(printf '%s' "$METRICS" | jq -r '.min_since_success')
           CURRENT_HOUR_CST=$(printf '%s' "$METRICS" | jq -r '.current_hour_cst')
           ACTIONS_URL=$(printf '%s' "$METRICS" | jq -r '.actions_url')
 
-          echo "漏跑巡检指标: today_success=${TODAY_SUCCESS_COUNT}, today_full_success(>=20h)=${TODAY_FULL_SUCCESS_COUNT}, today_full_fail(>=20h)=${TODAY_FULL_FAIL_COUNT}, latest_today=${LATEST_TODAY_CONCLUSION}, yesterday_success=${YESTERDAY_SUCCESS_COUNT}, active_runs=${ACTIVE_RUN_COUNT}, min_since_success=${MIN_SINCE_SUCCESS}, hour_cst=${CURRENT_HOUR_CST}"
+          echo "漏跑巡检指标: today_success=${TODAY_SUCCESS_COUNT}, today_full_success(>=20h)=${TODAY_FULL_SUCCESS_COUNT}, today_full_fail(>=20h)=${TODAY_FULL_FAIL_COUNT}, latest_today=${LATEST_TODAY_CONCLUSION}, yesterday_success=${YESTERDAY_SUCCESS_COUNT}, has_history_before_yesterday=${HAS_HISTORY_BEFORE_YESTERDAY}, active_runs=${ACTIVE_RUN_COUNT}, min_since_success=${MIN_SINCE_SUCCESS}, hour_cst=${CURRENT_HOUR_CST}"
 
           if [ "$ACTIVE_RUN_COUNT" -gt 0 ]; then
             echo "当前有 ${ACTIVE_RUN_COUNT} 个刷步数任务正在排队或运行中，跳过本次巡检处理。"
@@ -614,27 +618,52 @@ jobs:
             fi
           fi
 
-          if [ "$TODAY_SUCCESS_COUNT" -gt 0 ]; then
+          SHOULD_ALERT=false
+          ALERT_REASON=""
+          TARGET_URL="$ACTIONS_URL"
+
+          # 先检查「昨日全天 0 成功」：即使今日凌晨已有跨夜成功记录（today_success > 0），也不应屏蔽昨日全天漏跑的补报
+          if [ "$CURRENT_HOUR_CST" -lt 12 ] && [ "$YESTERDAY_SUCCESS_COUNT" -eq 0 ] && [ "$HAS_HISTORY_BEFORE_YESTERDAY" = "true" ]; then
+            YESTERDAY_MARKER="alert-date:${YESTERDAY}"
+            MISSED_MARKER="missed-day:${YESTERDAY}"
+            ALREADY_ALERTED_YESTERDAY=$(gh issue list -R "$REPO" --state all --limit 15 --json title,body,comments | jq -r \
+              --arg ym "$YESTERDAY_MARKER" \
+              --arg mm "$MISSED_MARKER" '
+              [ .[] | select(.title | startswith("[刷步数监控告警]")) |
+                ((.body // "") | (contains($ym) or contains($mm))) or
+                ([.comments[]?.body // ""] | any(contains($ym) or contains($mm)))
+              ] | any
+            ')
+            if [ "$ALREADY_ALERTED_YESTERDAY" != "true" ]; then
+              SHOULD_ALERT=true
+              MARKER="<!-- alert-date:${TODAY} missed-day:${YESTERDAY} alert-ts:${NOW_EPOCH} -->"
+              if [ "$TODAY_SUCCESS_COUNT" -gt 0 ]; then
+                ALERT_REASON="昨日 (${YESTERDAY}) 全天未检测到刷步数成功记录（今日已有 ${TODAY_SUCCESS_COUNT} 次成功，但昨日已漏跑）"
+              else
+                ALERT_REASON="昨日 (${YESTERDAY}) 全天未检测到刷步数成功记录（疑似定时任务漏跑）"
+              fi
+            else
+              echo "昨日 (${YESTERDAY}) 漏跑已告警过，跳过重复补报。"
+            fi
+          fi
+
+          if [ "$SHOULD_ALERT" != "true" ] && [ "$TODAY_SUCCESS_COUNT" -gt 0 ]; then
             echo "今日 (${TODAY}) 已有 ${TODAY_SUCCESS_COUNT} 次成功记录（其中 20:00 后满额成功 ${TODAY_FULL_SUCCESS_COUNT} 次），无需漏跑告警。"
             exit 0
           fi
 
-          SHOULD_ALERT=false
-          ALERT_REASON=""
-          TARGET_URL="$ACTIONS_URL"
-          if [ "$FALLBACK_RUN_FAILED" = "true" ]; then
-            SHOULD_ALERT=true
-            ALERT_REASON="晚间自动补跑执行失败（状态：${FALLBACK_FAIL_CONCLUSION}）"
-            [ -n "$FALLBACK_FAIL_URL" ] && TARGET_URL="$FALLBACK_FAIL_URL"
-          elif [ "$CURRENT_HOUR_CST" -ge 18 ] && [ "$MIN_SINCE_SUCCESS" -ge 1080 ]; then
-            SHOULD_ALERT=true
-            ALERT_REASON="今日截至 ${CURRENT_HOUR_CST} 时仍未检测到刷步数成功记录（疑似定时任务漏跑）"
-          elif [ "$CURRENT_HOUR_CST" -lt 18 ] && [ "$YESTERDAY_SUCCESS_COUNT" -eq 0 ] && [ "$MIN_SINCE_SUCCESS" -ge 1440 ]; then
-            SHOULD_ALERT=true
-            ALERT_REASON="昨日 (${YESTERDAY}) 全天未检测到刷步数成功记录（疑似定时任务漏跑）"
-          elif [ "$MIN_SINCE_SUCCESS" -ge 1680 ]; then
-            SHOULD_ALERT=true
-            ALERT_REASON="已超过 1 天未检测到刷步数成功记录（疑似定时任务漏跑）"
+          if [ "$SHOULD_ALERT" != "true" ]; then
+            if [ "$FALLBACK_RUN_FAILED" = "true" ]; then
+              SHOULD_ALERT=true
+              ALERT_REASON="晚间自动补跑执行失败（状态：${FALLBACK_FAIL_CONCLUSION}）"
+              [ -n "$FALLBACK_FAIL_URL" ] && TARGET_URL="$FALLBACK_FAIL_URL"
+            elif [ "$CURRENT_HOUR_CST" -ge 20 ] && [ "$MIN_SINCE_SUCCESS" -ge 1080 ]; then
+              SHOULD_ALERT=true
+              ALERT_REASON="今日截至 ${CURRENT_HOUR_CST} 时仍未检测到刷步数成功记录（疑似定时任务漏跑）"
+            elif [ "$MIN_SINCE_SUCCESS" -ge 1680 ]; then
+              SHOULD_ALERT=true
+              ALERT_REASON="已超过 1 天未检测到刷步数成功记录（疑似定时任务漏跑）"
+            fi
           fi
 
           if [ "$SHOULD_ALERT" != "true" ]; then
