@@ -56,7 +56,7 @@ class MiMotion():
     SUBMIT_RETRY_ATTEMPTS = 2
     MIN_DAILY_STEP = 16500
     MAX_SAFE_STEP = 98800
-    FULL_TARGET_MINUTES = 20 * 60
+    FULL_TARGET_MINUTES = 14 * 60
     RETRY_STATUS_CODES = {408, 429, 500, 502, 503, 504}
     BJ_TZ = datetime.timezone(datetime.timedelta(hours=8))
 
@@ -237,7 +237,7 @@ class MiMotion():
             return default_val
 
     def _calculate_step(self, user, now_bj):
-        """按北京时间分钟进度生成当日单调不递减步数（20:00 达满额），且每天、每账号目标随机分布。"""
+        """按北京时间分钟进度生成当日单调不递减步数（14:00 达满额），且每天、每账号目标随机分布。"""
         raw_min = self._parse_step_bound(self.check_item.get("min_step"), self.MIN_DAILY_STEP, "min_step")
         raw_max = self._parse_step_bound(self.check_item.get("max_step"), 19999, "max_step")
         if raw_min > raw_max:
