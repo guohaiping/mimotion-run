@@ -54,6 +54,7 @@ class MiMotion():
     PUSH_TIMEOUT = (10, 15)
     MAX_RETRIES = 4
     SUBMIT_RETRY_ATTEMPTS = 2
+    MIN_DAILY_STEP = 16500
     MAX_SAFE_STEP = 98800
     FULL_TARGET_MINUTES = 20 * 60
     RETRY_STATUS_CODES = {408, 429, 500, 502, 503, 504}
@@ -237,10 +238,13 @@ class MiMotion():
 
     def _calculate_step(self, user, now_bj):
         """按北京时间分钟进度生成当日单调不递减步数（20:00 达满额），且每天、每账号目标随机分布。"""
-        min_step = max(self._parse_step_bound(self.check_item.get("min_step"), 16500, "min_step"), 16500)
-        max_step = self._parse_step_bound(self.check_item.get("max_step"), 19999, "max_step")
-        if min_step > max_step:
-            min_step, max_step = max_step, min_step
+        raw_min = self._parse_step_bound(self.check_item.get("min_step"), self.MIN_DAILY_STEP, "min_step")
+        raw_max = self._parse_step_bound(self.check_item.get("max_step"), 19999, "max_step")
+        if raw_min > raw_max:
+            raw_min, raw_max = raw_max, raw_min
+
+        min_step = max(raw_min, self.MIN_DAILY_STEP)
+        max_step = max(raw_max, min_step)
 
         if max_step > self.MAX_SAFE_STEP:
             print(f"[步数范围] max_step={max_step} 超过微信运动安全上限 {self.MAX_SAFE_STEP}，已自动截断")
